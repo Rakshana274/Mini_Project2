@@ -1,8 +1,9 @@
 import { useEffect, useState, useMemo } from 'react';
-import { X } from 'lucide-react';
+import { X, Trash2, ArrowLeft } from 'lucide-react';
 import AdminSidebar from '../components/AdminSidebar';
 import WelcomePage from './admin/WelcomePage';
-import { getStudents, getStaff, addStudent, addStaff, getBroadcasts, addBroadcast } from '../data/store';
+
+import { getStudents, getStaff, addStudent, addStaff, getBroadcasts, addBroadcast, deleteBroadcast, checkEmailExists, getDepartments, addDepartment, assignMentorToStudents } from '../data/store';
 import { departmentStats } from '../data/sampleData';
 import toast from 'react-hot-toast';
 
@@ -10,15 +11,25 @@ export default function AdminDashboard() {
   const [activeView, setActiveView] = useState('welcome');
   const [studentsByYear, setStudentsByYear] = useState({ firstYear: [], secondYear: [], thirdYear: [], finalYear: [] });
   const [staffList, setStaffList] = useState([]);
+  const [departments, setDepartments] = useState([]);
   const [broadcasts, setBroadcasts] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [selectedDepartment, setSelectedDepartment] = useState(null);
+  const [selectedStudentDept, setSelectedStudentDept] = useState(null); // For student view
   const [showAddForm, setShowAddForm] = useState(false);
   const [addFormType, setAddFormType] = useState('student'); // 'student' or 'staff'
+  const [selectedAddYear, setSelectedAddYear] = useState(''); // To track year selection for conditional fields
+
+  // Mentorship Wizard State
+  const [mentorWizardStep, setMentorWizardStep] = useState(1); // 1: Select Dept, 2: Select Students, 3: Select Mentor
+  const [assignmentDept, setAssignmentDept] = useState('');
+  const [selectedMenteeIds, setSelectedMenteeIds] = useState([]);
+  const [selectedMentorId, setSelectedMentorId] = useState(null);
 
   useEffect(() => {
     setStudentsByYear(getStudents());
     setStaffList(getStaff());
+    setDepartments(getDepartments());
     setBroadcasts(getBroadcasts());
   }, []);
 
@@ -43,11 +54,8 @@ export default function AdminDashboard() {
     return grouped;
   }, [allStudents]);
 
-  const departments = useMemo(() => {
-    const depts = new Set();
-    staffList.forEach(s => depts.add(s.department));
-    return Array.from(depts);
-  }, [staffList]);
+  // departments derived state removed in favor of store state
+
 
   const stats = useMemo(() => {
     const totalStudents = allStudents.length;
@@ -57,38 +65,53 @@ export default function AdminDashboard() {
       : 0;
     const placed = allStudents.filter(s => s.placementStatus === 'Placed').length;
     const placementRate = totalStudents > 0 ? ((placed / totalStudents) * 100).toFixed(1) : 0;
-    const activeCourses = 24; // Static for now
+    const totalDepartments = departments.length;
 
-    return { totalStudents, totalStaff, avgGPA, placementRate, activeCourses, placed };
-  }, [allStudents, staffList]);
+    return { totalStudents, totalStaff, avgGPA, placementRate, totalDepartments, placed };
+  }, [allStudents, staffList, departments]);
 
   const handleAddStudent = (e) => {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     const year = form.get('year');
     const name = form.get('name');
+    const email = form.get('email');
     const department = form.get('department');
     const mentor = form.get('mentor');
     const gpa = parseFloat(form.get('gpa') || 0);
     const attendance = parseFloat(form.get('attendance') || 0);
 
-    if (!name || !department || !year) {
+    if (!name || !email || !department || !year) {
       toast.error('Please fill all required fields');
       return;
     }
 
+    if (!email.endsWith('@gmail.com')) {
+      toast.error('Email must be a valid @gmail.com address');
+      return;
+    }
+
+    if (checkEmailExists(email)) {
+      toast.error('This email is already registered to another member');
+      return;
+    }
+
+    // If first year, GPA and attendance might be missing/not required yet
+    // Default to 0 if not provided
     const next = addStudent(year, {
       name,
+      email,
       department,
       gpa,
       attendance,
-      mentorId: mentor ? parseInt(mentor) : undefined,
+      mentorId: undefined, // Mentor assigned via separate flow
     });
 
     setStudentsByYear(next);
     setShowAddForm(false);
     toast.success('Student added successfully');
     e.currentTarget.reset();
+    setSelectedAddYear(''); // Reset year selection
   };
 
   const handleAddStaff = (e) => {
@@ -107,6 +130,16 @@ export default function AdminDashboard() {
 
     if (!name || !email || !department || !designation) {
       toast.error('Please fill all required fields');
+      return;
+    }
+
+    if (!email.endsWith('@gmail.com')) {
+      toast.error('Email must be a valid @gmail.com address');
+      return;
+    }
+
+    if (checkEmailExists(email)) {
+      toast.error('This email is already registered to another member');
       return;
     }
 
@@ -152,10 +185,224 @@ export default function AdminDashboard() {
     e.currentTarget.reset();
   };
 
+  const handleAddDepartment = (e) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const name = form.get('name');
+
+    if (!name) {
+      toast.error('Please enter a department name');
+      return;
+    }
+
+    const updated = addDepartment(name);
+    setDepartments(updated);
+    toast.success('Department added successfully');
+    e.currentTarget.reset();
+  };
+
+  const handleAssignMentor = () => {
+    if (!selectedMentorId || selectedMenteeIds.length === 0) {
+      toast.error('Please select both students and a mentor');
+      return;
+    }
+    assignMentorToStudents(selectedMenteeIds, selectedMentorId);
+    toast.success(`Assigned ${selectedMenteeIds.length} student(s) to mentor`);
+
+    // Reset wizard
+    setMentorWizardStep(1);
+    setAssignmentDept('');
+    setSelectedMenteeIds([]);
+    setSelectedMentorId(null);
+
+    // Refresh data
+    setStudentsByYear(getStudents());
+  };
+
+  const toggleMenteeSelection = (id) => {
+    if (selectedMenteeIds.includes(id)) {
+      setSelectedMenteeIds(selectedMenteeIds.filter(sid => sid !== id));
+    } else {
+      setSelectedMenteeIds([...selectedMenteeIds, id]);
+    }
+  };
+
+  const handleDeleteBroadcast = (id) => {
+    if (window.confirm("Are you sure you want to delete this broadcast?")) {
+      const updated = deleteBroadcast(id);
+      setBroadcasts(updated);
+      toast.success('Broadcast deleted');
+    }
+  };
+
   const renderView = () => {
     switch (activeView) {
       case 'welcome':
         return <WelcomePage />;
+
+      case 'assign-mentors':
+        return (
+          <div className="p-8">
+            <h1 className="text-3xl font-bold text-white mb-8">Assign Mentors</h1>
+
+            <div className="flex items-center gap-4 mb-8">
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center ${mentorWizardStep >= 1 ? 'bg-blue-500 text-white' : 'bg-white/10 text-white/40'}`}>1</div>
+              <div className="w-20 h-1 bg-white/10">
+                <div className={`h-full bg-blue-500 transition-all ${mentorWizardStep >= 2 ? 'w-full' : 'w-0'}`}></div>
+              </div>
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center ${mentorWizardStep >= 2 ? 'bg-blue-500 text-white' : 'bg-white/10 text-white/40'}`}>2</div>
+              <div className="w-20 h-1 bg-white/10">
+                <div className={`h-full bg-blue-500 transition-all ${mentorWizardStep >= 3 ? 'w-full' : 'w-0'}`}></div>
+              </div>
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center ${mentorWizardStep >= 3 ? 'bg-blue-500 text-white' : 'bg-white/10 text-white/40'}`}>3</div>
+            </div>
+
+            {mentorWizardStep === 1 && (
+              <div className="space-y-6">
+                <h2 className="text-xl text-white font-semibold">Select Department</h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {departments.map((dept) => (
+                    <div
+                      key={dept}
+                      onClick={() => {
+                        setAssignmentDept(dept);
+                        setMentorWizardStep(2);
+                      }}
+                      className="bg-white/5 rounded-xl p-6 border border-white/10 cursor-pointer hover:bg-white/10 transition-all hover:border-blue-500/50"
+                    >
+                      <h2 className="text-xl font-bold text-white mb-2">{dept}</h2>
+                      <p className="text-white/60">
+                        {(studentsByDept[dept] || []).length} Students
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mentorWizardStep === 2 && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xl text-white font-semibold">Select Students from {assignmentDept}</h2>
+                  <div className="space-x-4">
+                    <button
+                      onClick={() => setMentorWizardStep(1)}
+                      className="px-4 py-2 rounded-lg text-white/60 hover:text-white"
+                    >
+                      Back
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (selectedMenteeIds.length === 0) return toast.error('Select at least one student');
+                        setMentorWizardStep(3);
+                      }}
+                      className="px-6 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg border border-white/20"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-white/5 rounded-xl border border-white/10 overflow-hidden">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-white/10 bg-black/20">
+                        <th className="py-3 px-4 w-12">
+                          <input
+                            type="checkbox"
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedMenteeIds((studentsByDept[assignmentDept] || []).map(s => s.id));
+                              } else {
+                                setSelectedMenteeIds([]);
+                              }
+                            }}
+                            checked={(studentsByDept[assignmentDept] || []).length > 0 && selectedMenteeIds.length === (studentsByDept[assignmentDept] || []).length}
+                            className="rounded border-white/20 bg-white/5"
+                          />
+                        </th>
+                        <th className="text-left py-3 px-4 text-white/80">Name</th>
+                        <th className="text-left py-3 px-4 text-white/80">ID</th>
+                        <th className="text-left py-3 px-4 text-white/80">Current Mentor</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(studentsByDept[assignmentDept] || []).map(student => (
+                        <tr key={student.id} className="border-b border-white/5 hover:bg-white/5">
+                          <td className="py-3 px-4">
+                            <input
+                              type="checkbox"
+                              checked={selectedMenteeIds.includes(student.id)}
+                              onChange={() => toggleMenteeSelection(student.id)}
+                              className="rounded border-white/20 bg-white/5"
+                            />
+                          </td>
+                          <td className="py-3 px-4 text-white">{student.name}</td>
+                          <td className="py-3 px-4 text-white/60">{student.rollNumber || student.id}</td>
+                          <td className="py-3 px-4 text-white/60">
+                            {student.mentorId ? staffList.find(s => s.id === student.mentorId)?.name : 'Unassigned'}
+                          </td>
+                        </tr>
+                      ))}
+                      {(studentsByDept[assignmentDept] || []).length === 0 && (
+                        <tr><td colSpan="4" className="text-center py-8 text-white/40">No students in this department</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {mentorWizardStep === 3 && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xl text-white font-semibold">Select Mentor from {assignmentDept}</h2>
+                  <div className="space-x-4">
+                    <button
+                      onClick={() => setMentorWizardStep(2)}
+                      className="px-4 py-2 rounded-lg text-white/60 hover:text-white"
+                    >
+                      Back
+                    </button>
+                    <button
+                      onClick={handleAssignMentor}
+                      className="px-6 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded-lg"
+                    >
+                      Assign Selected
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {staffList.filter(s => s.department === assignmentDept).map(staff => (
+                    <div
+                      key={staff.id}
+                      onClick={() => setSelectedMentorId(staff.id)}
+                      className={`p-6 rounded-xl border cursor-pointer transition-all ${selectedMentorId === staff.id
+                        ? 'bg-blue-500/20 border-blue-500'
+                        : 'bg-white/5 border-white/10 hover:bg-white/10'
+                        }`}
+                    >
+                      <div className="flex justify-between items-center">
+                        <div>
+                          <h3 className="text-lg font-bold text-white">{staff.name}</h3>
+                          <p className="text-white/60">{staff.designation}</p>
+                        </div>
+                        {selectedMentorId === staff.id && (
+                          <div className="w-4 h-4 bg-blue-500 rounded-full"></div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {staffList.filter(s => s.department === assignmentDept).length === 0 && (
+                    <div className="col-span-2 text-center py-8 text-white/40">No staff found in this department</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+          </div>
+        );
 
       case 'dashboard':
         return (
@@ -167,8 +414,8 @@ export default function AdminDashboard() {
                 <p className="text-3xl font-bold text-white">{stats.totalStudents}</p>
               </div>
               <div className="bg-white/5 rounded-xl p-6 border border-white/10">
-                <p className="text-white/60 text-sm mb-1">Active Courses</p>
-                <p className="text-3xl font-bold text-white">{stats.activeCourses}</p>
+                <p className="text-white/60 text-sm mb-1">Total Departments</p>
+                <p className="text-3xl font-bold text-white">{stats.totalDepartments}</p>
               </div>
               <div className="bg-white/5 rounded-xl p-6 border border-white/10">
                 <p className="text-white/60 text-sm mb-1">Average GPA</p>
@@ -202,28 +449,35 @@ export default function AdminDashboard() {
           return 'Needs Improvement';
         };
 
-        return (
-          <div className="p-8">
-            <h1 className="text-3xl font-bold text-white mb-8">Students</h1>
-            <div className="space-y-6">
-              {Object.entries(studentsByDept).map(([department, students]) => (
-                <div key={department} className="bg-white/5 rounded-xl border border-white/10 overflow-hidden">
-                  <div className="bg-white/10 px-6 py-4 border-b border-white/10">
-                    <h2 className="text-xl font-bold text-white">{department}</h2>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full">
-                      <thead>
-                        <tr className="border-b border-white/10">
-                          <th className="text-left py-3 px-4 text-white/80 font-semibold">Name</th>
-                          <th className="text-left py-3 px-4 text-white/80 font-semibold">Roll Number</th>
-                          <th className="text-center py-3 px-4 text-white/80 font-semibold">CGPA</th>
-                          <th className="text-center py-3 px-4 text-white/80 font-semibold">Attendance</th>
-                          <th className="text-center py-3 px-4 text-white/80 font-semibold">Performance</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {students.map((student) => (
+        if (selectedStudentDept) {
+          const students = studentsByDept[selectedStudentDept] || [];
+          return (
+            <div className="p-8">
+              <div className="flex items-center gap-4 mb-8">
+                <button
+                  onClick={() => setSelectedStudentDept(null)}
+                  className="p-2 hover:bg-white/10 rounded-full text-white/60 hover:text-white transition-colors"
+                >
+                  <ArrowLeft className="w-6 h-6" />
+                </button>
+                <h1 className="text-3xl font-bold text-white">{selectedStudentDept} Students</h1>
+              </div>
+
+              <div className="bg-white/5 rounded-xl border border-white/10 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-white/10">
+                        <th className="text-left py-3 px-4 text-white/80 font-semibold">Name</th>
+                        <th className="text-left py-3 px-4 text-white/80 font-semibold">Roll Number</th>
+                        <th className="text-center py-3 px-4 text-white/80 font-semibold">CGPA</th>
+                        <th className="text-center py-3 px-4 text-white/80 font-semibold">Attendance</th>
+                        <th className="text-center py-3 px-4 text-white/80 font-semibold">Performance</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {students.length > 0 ? (
+                        students.map((student) => (
                           <tr
                             key={student.id}
                             onClick={() => setSelectedStudent(student)}
@@ -234,21 +488,44 @@ export default function AdminDashboard() {
                             <td className="py-3 px-4 text-center text-white">{student.gpa}</td>
                             <td className="py-3 px-4 text-center text-white">{student.attendance}%</td>
                             <td className="py-3 px-4 text-center">
-                              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                                getPerformance(student) === 'Excellent'
-                                  ? 'bg-green-500/20 text-green-400'
-                                  : getPerformance(student) === 'Good'
+                              <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getPerformance(student) === 'Excellent'
+                                ? 'bg-green-500/20 text-green-400'
+                                : getPerformance(student) === 'Good'
                                   ? 'bg-yellow-500/20 text-yellow-400'
                                   : 'bg-red-500/20 text-red-400'
-                              }`}>
+                                }`}>
                                 {getPerformance(student)}
                               </span>
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan="5" className="py-8 text-center text-white/40">No students found in this department</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="p-8">
+            <h1 className="text-3xl font-bold text-white mb-8">Students by Department</h1>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {departments.map(dept => (
+                <div
+                  key={dept}
+                  onClick={() => setSelectedStudentDept(dept)}
+                  className="bg-white/5 rounded-xl p-6 border border-white/10 cursor-pointer hover:bg-white/10 transition-all group"
+                >
+                  <h2 className="text-xl font-bold text-white mb-2 group-hover:text-blue-400 transition-colors">{dept}</h2>
+                  <p className="text-white/60 text-sm">
+                    {(studentsByDept[dept] || []).length} Students
+                  </p>
                 </div>
               ))}
             </div>
@@ -283,23 +560,30 @@ export default function AdminDashboard() {
             <div className="flex gap-4 mb-6">
               <button
                 onClick={() => setAddFormType('student')}
-                className={`px-6 py-3 rounded-lg border ${
-                  addFormType === 'student'
-                    ? 'bg-white/10 border-white/20 text-white'
-                    : 'bg-white/5 border-white/10 text-white/80'
-                }`}
+                className={`px-6 py-3 rounded-lg border ${addFormType === 'student'
+                  ? 'bg-white/10 border-white/20 text-white'
+                  : 'bg-white/5 border-white/10 text-white/80'
+                  }`}
               >
                 Add Student
               </button>
               <button
                 onClick={() => setAddFormType('staff')}
-                className={`px-6 py-3 rounded-lg border ${
-                  addFormType === 'staff'
-                    ? 'bg-white/10 border-white/20 text-white'
-                    : 'bg-white/5 border-white/10 text-white/80'
-                }`}
+                className={`px-6 py-3 rounded-lg border ${addFormType === 'staff'
+                  ? 'bg-white/10 border-white/20 text-white'
+                  : 'bg-white/5 border-white/10 text-white/80'
+                  }`}
               >
                 Add Staff
+              </button>
+              <button
+                onClick={() => setAddFormType('department')}
+                className={`px-6 py-3 rounded-lg border ${addFormType === 'department'
+                  ? 'bg-white/10 border-white/20 text-white'
+                  : 'bg-white/5 border-white/10 text-white/80'
+                  }`}
+              >
+                Add Department
               </button>
             </div>
 
@@ -307,7 +591,12 @@ export default function AdminDashboard() {
               <form onSubmit={handleAddStudent} className="bg-white/5 rounded-xl p-6 border border-white/10 space-y-4">
                 <div>
                   <label className="block text-white/80 mb-2">Year</label>
-                  <select name="year" required className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white">
+                  <select
+                    name="year"
+                    required
+                    className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white"
+                    onChange={(e) => setSelectedAddYear(e.target.value)}
+                  >
                     <option value="">Choose an option</option>
                     <option value="firstYear">First Year</option>
                     <option value="secondYear">Second Year</option>
@@ -320,6 +609,10 @@ export default function AdminDashboard() {
                   <input name="name" required className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
                 </div>
                 <div>
+                  <label className="block text-white/80 mb-2">Gmail ID</label>
+                  <input name="email" type="email" required placeholder="example@gmail.com" className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
+                </div>
+                <div>
                   <label className="block text-white/80 mb-2">Department</label>
                   <select name="department" required className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white">
                     <option value="">Choose an option</option>
@@ -328,28 +621,25 @@ export default function AdminDashboard() {
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-white/80 mb-2">Mentor (Optional)</label>
-                  <select name="mentor" className="w-full bg-black border border-white/10 rounded-lg px-4 py-2 text-white">
-                    <option value="">Choose an option</option>
-                    {staffList.map(staff => (
-                      <option key={staff.id} value={staff.id}>{staff.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-white/80 mb-2">GPA</label>
-                  <input name="gpa" type="number" step="0.1" min="0" max="10" className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
-                </div>
-                <div>
-                  <label className="block text-white/80 mb-2">Attendance (%)</label>
-                  <input name="attendance" type="number" step="0.1" min="0" max="100" className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
-                </div>
+
+                {selectedAddYear !== 'firstYear' && (
+                  <>
+                    <div>
+                      <label className="block text-white/80 mb-2">GPA</label>
+                      <input name="gpa" type="number" step="0.1" min="0" max="10" className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-white/80 mb-2">Attendance (%)</label>
+                      <input name="attendance" type="number" step="0.1" min="0" max="100" className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" />
+                    </div>
+                  </>
+                )}
+
                 <button type="submit" className="bg-white/10 hover:bg-white/20 text-white px-6 py-3 rounded-lg border border-white/20">
                   Add Student
                 </button>
               </form>
-            ) : (
+            ) : addFormType === 'staff' ? (
               <form onSubmit={handleAddStaff} className="bg-white/5 rounded-xl p-6 border border-white/10 space-y-4">
                 <div>
                   <label className="block text-white/80 mb-2">Name</label>
@@ -406,6 +696,16 @@ export default function AdminDashboard() {
                   Add Staff
                 </button>
               </form>
+            ) : (
+              <form onSubmit={handleAddDepartment} className="bg-white/5 rounded-xl p-6 border border-white/10 space-y-4">
+                <div>
+                  <label className="block text-white/80 mb-2">Department Name</label>
+                  <input name="name" required className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2 text-white" placeholder="e.g., Computer Science" />
+                </div>
+                <button type="submit" className="bg-white/10 hover:bg-white/20 text-white px-6 py-3 rounded-lg border border-white/20">
+                  Add Department
+                </button>
+              </form>
             )}
           </div>
         );
@@ -435,13 +735,24 @@ export default function AdminDashboard() {
 
             <div className="space-y-4">
               {broadcasts.map((broadcast, idx) => (
-                <div key={idx} className="bg-white/5 rounded-xl p-6 border border-white/10">
+                <div key={broadcast.id || idx} className="bg-white/5 rounded-xl p-6 border border-white/10 relative group">
                   <div className="flex justify-between items-start mb-2">
                     <div>
                       <p className="text-white font-semibold">{broadcast.author}</p>
                       <p className="text-white/60 text-sm">{new Date(broadcast.timestamp).toLocaleString()}</p>
                     </div>
-                    <span className="px-3 py-1 bg-white/10 rounded-full text-white text-sm">{broadcast.audience}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="px-3 py-1 bg-white/10 rounded-full text-white text-sm">{broadcast.audience}</span>
+                      {broadcast.id && (
+                        <button
+                          onClick={() => handleDeleteBroadcast(broadcast.id)}
+                          className="text-white/40 hover:text-red-400 p-1 opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
+                          title="Delete Broadcast"
+                        >
+                          <Trash2 className="w-5 h-5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="text-white/80">{broadcast.message}</p>
                 </div>

@@ -1,3 +1,5 @@
+import { checkEmailExists } from '../data/store';
+
 // Authentication utilities for frontend-only app
 
 // Get registered users from localStorage
@@ -5,6 +7,8 @@ const getRegisteredUsers = () => {
   const users = localStorage.getItem('sidss_registered_users');
   return users ? JSON.parse(users) : {};
 };
+
+// ... (keep middle unchanged if possible, but replace_file_content needs contiguous block. I'll just replace the import and registerUser start)
 
 // Save registered users to localStorage
 const saveRegisteredUsers = (users) => {
@@ -18,19 +22,24 @@ const initializeDefaultUsers = () => {
     const defaultUsers = {
       'admin@institution.edu': {
         email: 'admin@institution.edu',
-        password: 'admin123',
+        password: 'Admin@123',
         name: 'Admin User',
         role: 'Admin'
       },
+      // Removed default staff/management as they should be added via admin now? 
+      // Actually keep them for safety/demo purposes or the user might get locked out if they didn't add any.
+      // But the requirement says "admin should create the gmail id... if staff logging in they should only use that email".
+      // I'll keep the admin default but maybe remove the others or just leave them as legacy demo data.
+      // I'll leave them to avoid breaking existing demo flows, but new registrations will be strict.
       'staff@institution.edu': {
         email: 'staff@institution.edu',
-        password: 'staff123',
+        password: 'Staff@123',
         name: 'Staff Member',
         role: 'Staff'
       },
       'management@institution.edu': {
         email: 'management@institution.edu',
-        password: 'management123',
+        password: 'Management@123',
         name: 'Management User',
         role: 'Management'
       }
@@ -45,14 +54,36 @@ initializeDefaultUsers();
 export const registerUser = (email, password, role) => {
   const users = getRegisteredUsers();
 
-  // Check if email already exists
+  // Check if email already exists in registered users
   if (users[email]) {
     return { valid: false, error: 'This email is already registered' };
   }
 
-  // Validate password length
-  if (password.length < 6) {
-    return { valid: false, error: 'Password must be at least 6 characters' };
+  // Validate email domain
+  if (!email.endsWith('@gmail.com') && !email.endsWith('@institution.edu')) { // Keeping institution.edu for admin content/legacy
+    return { valid: false, error: 'Email must be a valid Gmail address (@gmail.com)' };
+  }
+
+  // Check if email is in the allowed list (added by admin)
+  // Admin role might have bypass or specific allowed list? 
+  // The requirement says "admin should create the gmail id for all the students and staff...".
+  // So validation applies mainly to Student and Staff roles. admin@institution.edu is exception.
+
+  if (role !== 'Admin') {
+    const isAllowed = checkEmailExists(email);
+    if (!isAllowed) {
+      return { valid: false, error: 'This email has not been added by the Administrator. Please contact Admin.' };
+    }
+  }
+
+  // Validate password strength
+  // >8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char
+  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{9,}$/;
+  if (!passwordRegex.test(password)) {
+    return {
+      valid: false,
+      error: 'Password must be >8 chars with 1 uppercase, 1 lowercase, 1 number, and 1 special char'
+    };
   }
 
   // Create user object

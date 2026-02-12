@@ -1,9 +1,10 @@
 import { students as initialStudents, staff as initialStaff } from './sampleData';
 
 const STORAGE_KEYS = {
-  students: 'sidss_students_v1',
-  staff: 'sidss_staff_v1',
-  broadcasts: 'sidss_broadcasts_v1',
+  students: 'sidss_students_v4',
+  staff: 'sidss_staff_v4',
+  broadcasts: 'sidss_broadcasts_v4',
+  departments: 'sidss_departments_v1'
 };
 
 function safeParse(json, fallback) {
@@ -13,6 +14,22 @@ function safeParse(json, fallback) {
   } catch {
     return fallback;
   }
+}
+
+export function getDepartments() {
+  const raw = localStorage.getItem(STORAGE_KEYS.departments);
+  // Default to empty if not set, or maybe the initial sample departments?
+  // User said "remove all... if i add... then only it should show".
+  // So likely wants empty start.
+  return safeParse(raw, []);
+}
+
+export function addDepartment(name) {
+  const list = getDepartments();
+  if (list.includes(name)) return list;
+  const next = [...list, name];
+  localStorage.setItem(STORAGE_KEYS.departments, JSON.stringify(next));
+  return next;
 }
 
 function getNextId(items) {
@@ -131,5 +148,46 @@ export function addBroadcast(entry) {
   ];
   localStorage.setItem(STORAGE_KEYS.broadcasts, JSON.stringify(next));
   return next;
+}
+
+
+export function deleteBroadcast(id) {
+  const list = getBroadcasts();
+  const next = list.filter(b => b.id !== id);
+  localStorage.setItem(STORAGE_KEYS.broadcasts, JSON.stringify(next));
+  return next;
+}
+
+export function assignMentorToStudents(studentIds, mentorId) {
+  const allStudents = getStudents();
+  // We need to iterate over all years and update the matching students
+  const nextStudents = { ...allStudents };
+
+  Object.keys(nextStudents).forEach(yearKey => {
+    nextStudents[yearKey] = nextStudents[yearKey].map(student => {
+      if (studentIds.includes(student.id)) {
+        return { ...student, mentorId: mentorId };
+      }
+      return student;
+    });
+  });
+
+  setStudents(nextStudents);
+  return nextStudents;
+}
+
+export function checkEmailExists(email) {
+  const staff = getStaff();
+  if (staff.some(s => s.email === email)) return true;
+
+  const students = getStudents();
+  const allStudents = [
+    ...(students.firstYear || []),
+    ...(students.secondYear || []),
+    ...(students.thirdYear || []),
+    ...(students.finalYear || [])
+  ];
+
+  return allStudents.some(s => s.email === email);
 }
 
